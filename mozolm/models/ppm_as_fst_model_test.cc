@@ -26,6 +26,7 @@
 #include "protobuf-matchers/protocol-buffer-matchers.h"
 #include "gtest/gtest.h"
 #include "absl/strings/str_cat.h"
+#include "mozolm/models/language_model.h"
 #include "mozolm/models/model_storage.pb.h"
 #include "nisaba/port/file_util.h"
 #include "nisaba/port/utf8_util.h"
@@ -502,6 +503,60 @@ TEST(PpmAsFstOtherTest, CheckVocabularyOnly) {
   EXPECT_NEAR(0.16, scores.probabilities(0), kFloatDelta);
   EXPECT_NEAR(0.42, scores.probabilities(1), kFloatDelta);
   EXPECT_NEAR(0.42, scores.probabilities(2), kFloatDelta);
+}
+
+// Verifies UpdateLMCounts rejects excessive counts and symbol sequences
+// without mutating model probabilities, while accepting the allowed maximum.
+TEST(PpmAsFstOtherTest, RejectsExcessiveCountAndUtf8SymsWithoutMutatingModel) {
+  ModelStorage storage;
+  PpmAsFstModel model;
+  storage.mutable_ppm_options()->set_max_order(2);
+  storage.mutable_ppm_options()->set_static_model(false);
+  const auto write_status = WriteTempTextFile(kVocabFileName, "ab");
+  ASSERT_OK(write_status.status());
+  const std::string vocab_path = write_status.value();
+  storage.set_vocabulary_file(vocab_path);
+  ASSERT_OK(model.Read(storage));
+  EXPECT_TRUE(std::filesystem::remove(vocab_path));
+
+  const int start_state = model.ContextState("");
+  EXPECT_FALSE(model.UpdateLMCounts(start_state, {'a'}, kMaxUpdateCount + 1));
+  EXPECT_FALSE(model.UpdateLMCounts(start_state, {'a'}, 2000000000));
+
+  const std::vector<int> too_many_syms(kMaxUpdateUtf8Syms + 1, 'a');
+  EXPECT_FALSE(model.UpdateLMCounts(start_state, too_many_syms, 1));
+
+  // Verify probabilities remain at their initial uniform distribution.
+  LMScores scores;
+  ASSERT_TRUE(model.ExtractLMScores(start_state, &scores));
+  ASSERT_EQ(3, scores.probabilities_size());
+  EXPECT_THAT(scores.probabilities(), Each(DoubleEq(1.0 / 3)));
+
+  // Boundary values at the configured maximum must still succeed.
+  EXPECT_TRUE(model.UpdateLMCounts(start_state, {'a'}, kMaxUpdateCount));
+}
+
+// Verifies UpdateLMCounts rejects out-of-bounds states without crashing or
+// mutating valid model states.
+TEST(PpmAsFstOtherTest, RejectsInvalidStateInUpdateLMCounts) {
+  ModelStorage storage;
+  PpmAsFstModel model;
+  storage.mutable_ppm_options()->set_max_order(2);
+  storage.mutable_ppm_options()->set_static_model(false);
+  const auto write_status = WriteTempTextFile(kVocabFileName, "ab");
+  ASSERT_OK(write_status.status());
+  const std::string vocab_path = write_status.value();
+  storage.set_vocabulary_file(vocab_path);
+  ASSERT_OK(model.Read(storage));
+  EXPECT_TRUE(std::filesystem::remove(vocab_path));
+
+  EXPECT_FALSE(model.UpdateLMCounts(-1, {'a'}, 1));
+  EXPECT_FALSE(model.UpdateLMCounts(1000000, {'a'}, 1));
+
+  LMScores scores;
+  ASSERT_TRUE(model.ExtractLMScores(model.ContextState(""), &scores));
+  ASSERT_EQ(3, scores.probabilities_size());
+  EXPECT_THAT(scores.probabilities(), Each(DoubleEq(1.0 / 3)));
 }
 
 }  // namespace

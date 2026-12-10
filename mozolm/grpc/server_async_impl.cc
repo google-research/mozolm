@@ -28,6 +28,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "include/grpcpp/server_builder.h"
+#include "mozolm/models/language_model.h"
 
 namespace mozolm {
 namespace grpc {
@@ -357,7 +358,15 @@ Status ServerAsyncImpl::ManageUpdateLMScores(
     return Status(::grpc::StatusCode::INVALID_ARGUMENT,
                   "Count must be positive.");
   }
+  if (request->count() > models::kMaxUpdateCount) {
+    return Status(::grpc::StatusCode::INVALID_ARGUMENT,
+                  "Count exceeds maximum allowed.");
+  }
   const int utf8_sym_size = request->utf8_sym_size();
+  if (utf8_sym_size > models::kMaxUpdateUtf8Syms) {
+    return Status(::grpc::StatusCode::INVALID_ARGUMENT,
+                  "Too many UTF8 symbols.");
+  }
   std::vector<int> utf8_syms(utf8_sym_size);
   for (int i = 0; i < utf8_sym_size; ++i) {
     const int utf8_sym = request->utf8_sym(i);

@@ -73,12 +73,10 @@ cc_library(
     deps = [
         ":lm_scores_cc_proto",
         ":model_storage_cc_proto",
-        "//mozolm/stubs:integral_types",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_nisaba//nisaba/port:utf8_util",
-        "@com_google_protobuf//:protobuf",
         "@opengrm//opengrm/sfst",
     ],
 )
@@ -356,6 +354,7 @@ cc_test(
     srcs = ["ppm_as_fst_model_test.cc"],
     linkstatic = True,
     deps = [
+        ":language_model",
         ":model_storage_cc_proto",
         ":ppm_as_fst_model",
         "@com_github_protobuf_matchers//protobuf-matchers",

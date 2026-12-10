@@ -15,6 +15,7 @@
 #ifndef MOZOLM_MOZOLM_MODELS_LANGUAGE_MODEL_H_
 #define MOZOLM_MOZOLM_MODELS_LANGUAGE_MODEL_H_
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,13 @@
 
 namespace mozolm {
 namespace models {
+
+// Maximum allowed repeat count per UpdateLMCounts / UpdateLMScores call.
+inline constexpr int32_t kMaxUpdateCount = 1000;
+
+// Maximum allowed UTF-8 symbol sequence length per UpdateLMCounts /
+// UpdateLMScores call.
+inline constexpr int kMaxUpdateUtf8Syms = 1024;
 
 class LanguageModel {
  public:

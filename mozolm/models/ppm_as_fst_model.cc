@@ -967,9 +967,15 @@ bool PpmAsFstModel::UpdateLMCounts(int32_t state,
                                    const std::vector<int>& utf8_syms,
                                    int64_t count) {
   // TODO: needs Mutex locks for model updating.
+  if (count > kMaxUpdateCount || utf8_syms.size() > kMaxUpdateUtf8Syms) {
+    return false;
+  }
   if (static_model_ || count <= 0) {
     // Returns true, nothing to update.
     return true;
+  }
+  if (!fst_) {
+    return false;
   }
   for (auto utf8_sym : utf8_syms) {
     int sym_index = utf8_sym;
@@ -982,6 +988,9 @@ bool PpmAsFstModel::UpdateLMCounts(int32_t state,
       // TODO: Possible to add symbol not covered in model?
       state = start_state();
     } else {
+      if (state < 0 || state >= fst_->NumStates()) {
+        return false;
+      }
       const auto origin_state_status = GetArcOriginState(state, sym_index);
       if (!origin_state_status.ok()) return false;
       auto update_status =

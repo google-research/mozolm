@@ -15,6 +15,7 @@
 #include "mozolm/grpc/server_async_impl.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -26,9 +27,12 @@
 #include "include/grpcpp/grpcpp.h"
 #include "include/grpcpp/server_context.h"
 #include "mozolm/grpc/service.grpc.pb.h"
+#include "mozolm/models/language_model.h"
 #include "mozolm/models/model_config.pb.h"
 #include "mozolm/models/model_factory.h"
 #include "mozolm/models/model_storage.pb.h"
+#include "mozolm/models/ppm_as_fst_options.pb.h"
+#include "nisaba/port/file_util.h"
 #include "nisaba/port/utf8_util.h"
 
 namespace mozolm {
@@ -44,6 +48,8 @@ class ServerAsyncImplMock : public ServerAsyncImpl {
  public:
   ServerAsyncImplMock()
       : ServerAsyncImpl(models::MakeModelHub(ModelHubConfig()).value()) {}
+  explicit ServerAsyncImplMock(const ModelHubConfig& config)
+      : ServerAsyncImpl(models::MakeModelHub(config).value()) {}
 };
 
 // Check that a call to GetLMScores returns the expected status error code.
@@ -248,6 +254,83 @@ TEST(ServerAsyncTest, UpdateLMScore_RejectsNegativeSymbolsOnValidState) {
 TEST(ServerAsyncTest, UpdateLMScore_RejectsNonPositiveCountOnValidState) {
   CheckUpdateLMScoresError(0, 'a', 0, ::grpc::StatusCode::INVALID_ARGUMENT);
   CheckUpdateLMScoresError(0, 'a', -1, ::grpc::StatusCode::INVALID_ARGUMENT);
+}
+
+// Verifies UpdateLMScores rejects counts exceeding kMaxUpdateCount while
+// accepting the boundary value.
+TEST(ServerAsyncTest, UpdateLMScore_RejectsExcessiveCount) {
+  CheckUpdateLMScoresError(0, 'a', models::kMaxUpdateCount + 1,
+                           ::grpc::StatusCode::INVALID_ARGUMENT);
+  CheckUpdateLMScoresError(0, 'a', 2000000000,
+                           ::grpc::StatusCode::INVALID_ARGUMENT);
+
+  ServerAsyncImplMock server;
+  ServerContext context;
+  UpdateLMScoresRequest request;
+  LMScores response;
+  request.set_state(0);
+  request.add_utf8_sym('a');
+  request.set_count(models::kMaxUpdateCount);
+  EXPECT_TRUE(server.HandleRequest(&context, &request, &response).ok());
+}
+
+// Verifies UpdateLMScores rejects symbol sequences exceeding
+// kMaxUpdateUtf8Syms while accepting the boundary length.
+TEST(ServerAsyncTest, UpdateLMScore_RejectsExcessiveUtf8Syms) {
+  const std::vector<int> too_many_syms(models::kMaxUpdateUtf8Syms + 1, 'a');
+  CheckUpdateLMScoresError(0, too_many_syms, 1,
+                           ::grpc::StatusCode::INVALID_ARGUMENT);
+
+  ServerAsyncImplMock server;
+  ServerContext context;
+  UpdateLMScoresRequest request;
+  LMScores response;
+  request.set_state(0);
+  for (int i = 0; i < models::kMaxUpdateUtf8Syms; ++i) {
+    request.add_utf8_sym('a');
+  }
+  request.set_count(1);
+  EXPECT_TRUE(server.HandleRequest(&context, &request, &response).ok());
+}
+
+// Verifies UpdateLMScores on a PPM_AS_FST hub rejects excessive counts without
+// mutating state probabilities.
+TEST(ServerAsyncTest,
+     UpdateLMScore_PpmAsFstRejectsExcessiveCountWithoutMutation) {
+  const auto write_status = nisaba::file::WriteTempTextFile("vocab.txt", "ab");
+  ASSERT_OK(write_status.status());
+  const std::string vocab_path = write_status.value();
+
+  ModelHubConfig hub_config;
+  ModelConfig* model_config = hub_config.add_model_config();
+  model_config->set_type(ModelConfig::PPM_AS_FST);
+  model_config->mutable_storage()->set_vocabulary_file(vocab_path);
+  model_config->mutable_storage()->mutable_ppm_options()->set_max_order(2);
+  model_config->mutable_storage()->mutable_ppm_options()->set_static_model(
+      false);
+
+  ServerAsyncImplMock server(hub_config);
+  EXPECT_EQ(std::remove(vocab_path.c_str()), 0);
+
+  ServerContext update_ctx;
+  UpdateLMScoresRequest update_req;
+  LMScores update_resp;
+  update_req.set_state(0);
+  update_req.add_utf8_sym('a');
+  update_req.set_count(models::kMaxUpdateCount + 1);
+  EXPECT_EQ(
+      server.HandleRequest(&update_ctx, &update_req, &update_resp).error_code(),
+      ::grpc::StatusCode::INVALID_ARGUMENT);
+
+  ServerContext get_ctx;
+  GetContextRequest get_req;
+  LMScores get_resp;
+  get_req.set_state(0);
+  ASSERT_TRUE(server.HandleRequest(&get_ctx, &get_req, &get_resp).ok());
+  ASSERT_EQ(get_resp.probabilities_size(), 3);
+  for (double prob : get_resp.probabilities()) {
+    EXPECT_NEAR(prob, 1.0 / 3.0, kFloatDelta);
+  }
 }
 
 }  // namespace grpc
